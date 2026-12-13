@@ -54,3 +54,6 @@ docker-compose.override.yml
 # AI reference files
 IMPROVEMENTS.md
 flask_boilerplate_generation_ml.md
+
+# Internal planning docs
+docs/superpowers/plans/

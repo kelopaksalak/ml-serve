@@ -30,7 +30,7 @@ Choose **one** setup:
 | Option | Needs |
 |---|---|
 | Docker (Option A) | Docker Desktop (or Docker Engine + Compose) |
-| Local Python (Option B) | Python 3.11+ and `pip` |
+| Local Python (Option B) | Python 3.12+ and `pip` (3.14 is what the Docker image and tests use) |
 
 Git is required for cloning. Commands below use PowerShell; macOS/Linux equivalents are shown where they differ.
 
@@ -199,8 +199,21 @@ docker compose exec web python cli.py list-models
 | GET | `/api/ml_model/<id>` | Read model metadata |
 | POST | `/api/ml_model` | Register an existing local model |
 | POST | `/api/ml_model/<id>/predict` | Predict from an ordered numeric list |
+| GET | `/api/health` | Database and model-file health |
 
-All model endpoints are public.
+All model endpoints are public, including health.
+
+Errors on `/api/*` paths are JSON: `{"success": false, "message": ...}` for `400`, `404`, `405`, and `500`. Non-API paths keep the default HTML pages.
+
+### Health
+
+`GET /api/health` reports whether the database is reachable and whether each registered model file still exists. It stats the files instead of loading them, so it stays cheap with large models.
+
+```json
+{"success": true, "data": {"status": "healthy", "database": "ok", "models": {"fake_model": "available"}}}
+```
+
+If the database check fails it returns `503` with `"status": "unhealthy"` and `"database": "error"`.
 
 ### Register a model
 
@@ -239,7 +252,7 @@ if (!response.ok) {
 console.log(result.data.prediction);
 ```
 
-This works in a JavaScript server runtime with `fetch`, or in a browser using the same origin as the API. Cross-origin browser access requires CORS configuration, which is not currently set up.
+This works in a JavaScript server runtime with `fetch`, or in a browser using the same origin as the API. A browser on another origin needs CORS: set `CORS_ORIGINS` (see [Configuration](#configuration)) to the page's origin, or to `*`. This matters for a Unity **WebGL** build, which runs in the browser and enforces CORS; native builds do not.
 
 ---
 
@@ -331,7 +344,11 @@ Registration reads the extension, loads the file once to validate it, and record
 
 Keep exactly one supported file per name: `price_predictor.pkl` and `price_predictor.joblib` together are rejected as ambiguous.
 
-Registration does **not** copy, move, or upload the file. It records the file's absolute path in the database and loads the file from that path on every prediction. That path differs between a local run and Docker (`/app/ml_models/...` inside the container), which is why the Docker setup generates and registers the demo model inside the container.
+Registration does **not** copy, move, or upload the file. It records the file's absolute path in the database and serves predictions from that path.
+
+The server keeps each loaded model in memory, so the load cost is paid once instead of on every request. An entry is reused only while the file's modification time and size are unchanged, so replacing a model file is picked up on the next request without a restart. The cache belongs to the process: with multiple gunicorn workers, each worker loads its own copy.
+
+That path differs between a local run and Docker (`/app/ml_models/...` inside the container), which is why the Docker setup generates and registers the demo model inside the container.
 
 ### Framework notes
 
@@ -372,6 +389,8 @@ ml-serve/
 │   ├── __init__.py              # Application factory
 │   ├── routes.py                # Registers HTTP blueprints
 │   ├── openapi.py               # OpenAPI spec + Swagger UI
+│   ├── errors.py                # JSON error handlers for /api/*
+│   ├── cors.py                  # Optional CORS for browser clients
 │   ├── websocket.py             # flask-sock setup
 │   ├── controllers/             # HTTP and WebSocket handlers
 │   ├── services/                # Model registration and prediction logic
@@ -385,6 +404,7 @@ ml-serve/
 │   └── generate_fake_model.py   # Creates the demo .pkl
 ├── ml_models/                   # Model files (gitignored)
 ├── instance/                    # SQLite database (gitignored)
+├── migrations/                  # Alembic schema revisions
 ├── cli.py                       # create-model / list-models
 ├── config.py                    # development / production config
 ├── run.py                       # Development entry point
@@ -404,22 +424,32 @@ Local configuration is read from `.env` (copy `.env.example`):
 ```dotenv
 FLASK_ENV=development
 DATABASE_URL=sqlite:///ml_backend.db
+CORS_ORIGINS=
 ```
 
 - `FLASK_ENV`: `development` (debug on) or `production` (debug off).
 - `DATABASE_URL`: SQLAlchemy URL. The default SQLite file is `instance/ml_backend.db`.
+- `CORS_ORIGINS`: comma-separated browser origins allowed to call `/api/*`, or `*`. Empty disables CORS.
 - PostgreSQL is optional and requires an installed driver plus a matching `DATABASE_URL`. The default requirements do not include that driver.
-- The app calls `db.create_all()` at startup. Migration tooling is not configured, and `flask db upgrade` is not supported. Changing existing tables requires a separate migration plan.
+- The app calls `db.create_all()` at startup so a fresh development database needs no extra step. Schema changes are managed with Flask-Migrate (Alembic):
+
+```powershell
+flask --app run:app db upgrade                           # apply pending migrations
+flask --app run:app db migrate -m "describe the change"  # after changing a model
+flask --app run:app db current                           # show the applied revision
+```
+
+The shipped revisions are idempotent, so `db upgrade` adopts a database created before migrations existed without touching its data. The container runs the same command before gunicorn starts.
 
 ### Docker deployment
 
 `docker-compose.yml` runs:
 
 ```text
-gunicorn --bind 0.0.0.0:5000 --threads 100 run:app
+flask --app run:app db upgrade && gunicorn --bind 0.0.0.0:5000 --threads 100 run:app
 ```
 
-The threads let multiple HTTP and WebSocket clients be served at once; each open WebSocket holds one thread. Compose mounts `ml_models/` and `instance/` from the host. Keep model files and their registered paths accessible in the deployment environment, and register models there when moving between machines.
+The base image is `python:3.14-slim`, matching the pinned requirements and the interpreter the tests run on. The threads let multiple HTTP and WebSocket clients be served at once; each open WebSocket holds one thread. Compose mounts `ml_models/` and `instance/` from the host. Keep model files and their registered paths accessible in the deployment environment, and register models there when moving between machines.
 
 ```powershell
 docker compose up --build -d     # build and start
@@ -443,7 +473,9 @@ In Docker (tests are excluded from the image by `.dockerignore`, so mount them):
 docker compose run --rm -v "${PWD}/tests:/app/tests" web python -m unittest discover -s tests -v
 ```
 
-The suite uses an in-memory or temporary database and a temporary trained model. It does not modify your existing database or model files. It covers HTTP routes, the OpenAPI/Swagger contract, and the WebSocket protocol (list, get, predict, and error handling).
+The suite uses an in-memory or temporary database and a temporary trained model. It does not modify your existing database or model files. It covers HTTP routes, health, JSON error responses, CORS, migrations, the OpenAPI/Swagger contract, and the WebSocket protocol (list, get, predict, and error handling).
+
+Tests for optional frameworks skip when the package is not installed. Install `torch`, `tensorflow`, `onnx` with `onnxruntime`, or `xgboost` to run them.
 
 ---
 
@@ -456,7 +488,7 @@ The suite uses an in-memory or temporary database and a temporary trained model.
 | `Model file not found in ml_models/` | Run `python test_model/generate_fake_model.py` or place your model file there; register using the file's base name without the extension. |
 | `Multiple model files found` | Two supported files share the registered name. Delete all but one, then register again. |
 | `Could not load model file` for a `.pt`, `.h5`, `.keras`, or `.onnx` file | Install the matching optional package (`torch`, `tensorflow`, `onnxruntime`) and restart the server. |
-| `no such column: ml_models.framework` | Start the app once; it adds the column to databases created before framework support. If it still fails, delete `instance/ml_backend.db` and re-register your models. |
+| `no such column: ml_models.framework` | Apply migrations: `flask --app run:app db upgrade`. If it still fails, delete `instance/ml_backend.db` and re-register your models. |
 | `/api/ml_model` returns an empty list | No model is registered yet. Generate the demo and run `create-model`, or `POST /api/ml_model`. |
 | Port 5000 already in use | Stop the conflicting process, or change the published port in `docker-compose.yml` / the port in `run.py`. |
 | Swagger page is blank | Use the trailing slash `http://localhost:5000/swagger/` and check `http://localhost:5000/openapi.json`. |

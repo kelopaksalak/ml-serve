@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 
 SUPPORTED_EXTENSIONS = (
@@ -12,6 +13,15 @@ SUPPORTED_EXTENSIONS = (
 
 SKLEARN_FRAMEWORKS = {"scikit-learn", "xgboost"}
 
+_MODEL_CACHE = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def clear_model_cache():
+    """Drop every cached model, so the next load reads from disk."""
+    with _CACHE_LOCK:
+        _MODEL_CACHE.clear()
+
 
 def load_model(model_path):
     """
@@ -19,6 +29,9 @@ def load_model(model_path):
 
     Returns:
         (model, framework)
+
+    Files are deserialised once and reused for later calls, so prediction
+    does not pay the load cost per request.
 
     PyTorch files must be TorchScript exports.
     XGBoost files must contain an sklearn-compatible estimator.
@@ -33,20 +46,39 @@ def load_model(model_path):
     if extension not in SUPPORTED_EXTENSIONS:
         raise ValueError(f"Unsupported model format: {extension}")
 
+    stat = path.stat()
+    signature = (stat.st_mtime_ns, stat.st_size)
+    key = str(path)
+
+    with _CACHE_LOCK:
+        cached = _MODEL_CACHE.get(key)
+
+    if cached is not None and cached[0] == signature:
+        return cached[1], cached[2]
+
     try:
-        if extension in {".pkl", ".joblib"}:
-            return _load_joblib_model(path)
-        if extension in {".pt", ".pth"}:
-            return _load_pytorch_model(path)
-        if extension in {".h5", ".keras"}:
-            return _load_tensorflow_model(path)
-        if extension == ".onnx":
-            return _load_onnx_model(path)
+        model, framework = _load(path, extension)
     except ImportError as error:
         raise RuntimeError(
             f"A dependency required to load {path.name} "
             f"is missing: {error}"
         ) from error
+
+    with _CACHE_LOCK:
+        _MODEL_CACHE[key] = (signature, model, framework)
+
+    return model, framework
+
+
+def _load(path, extension):
+    if extension in {".pkl", ".joblib"}:
+        return _load_joblib_model(path)
+    if extension in {".pt", ".pth"}:
+        return _load_pytorch_model(path)
+    if extension in {".h5", ".keras"}:
+        return _load_tensorflow_model(path)
+    if extension == ".onnx":
+        return _load_onnx_model(path)
 
     raise ValueError(f"Unsupported model format: {extension}")
 

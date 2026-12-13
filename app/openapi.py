@@ -75,6 +75,21 @@ def build_spec():
             'success': {'type': 'boolean', 'enum': [False]},
             'message': {'oneOf': [{'type': 'string'}, {'type': 'object', 'additionalProperties': True}]},
         }},
+        'Health': {'type': 'object', 'properties': {
+            'success': {'type': 'boolean'},
+            'message': {'type': 'string'},
+            'data': {'type': 'object', 'properties': {
+                'status': {'type': 'string', 'enum': ['healthy', 'unhealthy']},
+                'database': {'type': 'string', 'enum': ['ok', 'error']},
+                'models': {
+                    'type': 'object',
+                    'description': 'Registered model name mapped to file availability.',
+                    'additionalProperties': {
+                        'type': 'string', 'enum': ['available', 'missing'],
+                    },
+                },
+            }},
+        }},
     }
     identifier = {'name': 'id', 'in': 'path', 'required': True, 'schema': {'type': 'integer', 'minimum': 0}}
     create = operation('Register an existing local model file', 'registerModel', 'Models', ref('Model'),
@@ -90,9 +105,18 @@ def build_spec():
         'openapi': '3.0.3',
         'info': {'title': 'Flask ML Backend', 'version': '1.0.0',
                  'description': 'Public model API. Use Try it out to call endpoints directly; no credentials are required.'},
-        'tags': [{'name': 'Models'}],
+        'tags': [{'name': 'Models'}, {'name': 'System'}],
         'components': {'schemas': schemas},
         'paths': {
+            '/api/health': {'get': {
+                'summary': 'Report service health',
+                'operationId': 'health',
+                'tags': ['System'],
+                'responses': {
+                    '200': response('Service healthy', ref('Health')),
+                    '503': response('Database unavailable', ref('Health')),
+                },
+            }},
             '/api/ml_model': {
                 'get': operation('List registered models', 'listModels', 'Models', {'type': 'array', 'items': ref('Model')}),
                 'post': create,

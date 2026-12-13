@@ -1,5 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timezone
+
 from app.database import db
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
 
 class MLModel(db.Model):
     __tablename__ = 'ml_models'
@@ -15,5 +21,9 @@ class MLModel(db.Model):
     )
     features = db.Column(db.Text)
     model_path = db.Column(db.String(255))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+    )

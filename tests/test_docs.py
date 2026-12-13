@@ -48,7 +48,9 @@ class DocumentationTests(unittest.TestCase):
         documented = {(path, method) for path, item in spec['paths'].items()
                       for method in item if method in {'get', 'post', 'put', 'delete', 'patch'}}
         self.assertEqual(actual, documented)
-        self.assertEqual(len(documented), 4)
+        self.assertEqual(len(documented), 5)
+        self.assertIn('200', spec['paths']['/api/health']['get']['responses'])
+        self.assertIn('503', spec['paths']['/api/health']['get']['responses'])
         for path, method in documented:
             operation = spec['paths'][path][method]
             self.assertNotIn('security', operation)
