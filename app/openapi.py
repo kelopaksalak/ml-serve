@@ -50,7 +50,11 @@ def build_spec():
         'Model': {'type': 'object', 'properties': {
             'id': {'type': 'integer'}, 'name': {'type': 'string'},
             'description': {'type': 'string', 'nullable': True},
-            'model_type': {'type': 'string', 'nullable': True},
+            'model_type': {'type': 'string', 'nullable': True,
+                           'enum': ['classifier', 'regressor', 'unknown']},
+            'framework': {'type': 'string', 'example': 'scikit-learn',
+                          'description': 'Detected from the file extension and loader: '
+                                         'scikit-learn, xgboost, pytorch, tensorflow, or onnx.'},
             'features': {'type': 'string', 'nullable': True, 'example': '["feature1", "feature2"]',
                          'description': 'JSON-encoded feature names in training order, or "[]".'},
             'model_path': {'type': 'string', 'nullable': True},
@@ -76,7 +80,9 @@ def build_spec():
     create = operation('Register an existing local model file', 'registerModel', 'Models', ref('Model'),
                        status='201', request='ModelRequest', invalid=True,
                        example={'name': 'fake_model', 'model_type': 'regressor'})
-    create['description'] = 'Place a trusted .pkl file in ml_models/ first. This endpoint registers metadata; it does not upload files.'
+    create['description'] = ('Place a trusted model file in ml_models/ first '
+                             '(.pkl, .joblib, .pt, .pth, .h5, .keras, or .onnx). '
+                             'This endpoint registers metadata; it does not upload files.')
     predict = operation('Run a prediction', 'predict', 'Models', ref('Prediction'),
                         request='PredictRequest', example={'features': [2.0, 3.0]}, invalid=True, not_found=True)
     predict['description'] = 'Returns data.prediction, not a difficulty decision or confidence score. The demo model adds two inputs.'

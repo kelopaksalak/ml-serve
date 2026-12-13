@@ -26,6 +26,7 @@ class MlModelResponseSchema(Schema):
     name = fields.Str()
     description = fields.Str()
     model_type = fields.Str()
+    framework = fields.Str()
     features = fields.Str()
     model_path = fields.Str()
     created_at = fields.DateTime()

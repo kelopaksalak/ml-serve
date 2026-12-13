@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 import joblib
 from sklearn.linear_model import LinearRegression
+from sqlalchemy import text
 
 from app import create_app, db
 from app.services.ml_model_service import MlModelService
@@ -92,6 +94,86 @@ class BackendTests(unittest.TestCase):
         with patch.dict('os.environ', {'FLASK_ENV': 'production'}):
             app = create_app(config_overrides={'SQLALCHEMY_DATABASE_URI': 'sqlite:///:memory:'})
         self.assertFalse(app.debug)
+
+    def test_registers_and_predicts_joblib_extension(self):
+        joblib.dump(
+            LinearRegression().fit(
+                [[1, 2], [3, 4], [5, 6]],
+                [3, 7, 11],
+            ),
+            self.models_dir / "demo_joblib.joblib",
+        )
+
+        response = self.client.post(
+            "/api/ml_model",
+            json={"name": "demo_joblib"},
+        )
+
+        self.assertEqual(response.status_code, 201, response.json)
+        self.assertEqual(response.json["data"]["framework"], "scikit-learn")
+
+        model_id = response.json["data"]["id"]
+        response = self.client.post(
+            f"/api/ml_model/{model_id}/predict",
+            json={"features": [2, 3]},
+        )
+
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertAlmostEqual(response.json["data"]["prediction"], 5)
+
+    def test_rejects_ambiguous_model_files(self):
+        joblib.dump(
+            LinearRegression().fit(
+                [[1, 2], [3, 4], [5, 6]],
+                [3, 7, 11],
+            ),
+            self.models_dir / "demo.joblib",
+        )
+
+        response = self.client.post(
+            "/api/ml_model",
+            json={"name": "demo"},
+        )
+
+        self.assertEqual(response.status_code, 400, response.json)
+        self.assertIn("Multiple model files", response.json["message"])
+
+    def test_existing_database_gains_framework_column(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "legacy.db"
+            connection = sqlite3.connect(database)
+            connection.execute(
+                "CREATE TABLE ml_models ("
+                "id INTEGER PRIMARY KEY, "
+                "name VARCHAR(100) NOT NULL UNIQUE, "
+                "description TEXT, model_type VARCHAR(100), "
+                "features TEXT, model_path VARCHAR(255), "
+                "created_at DATETIME, updated_at DATETIME)"
+            )
+            connection.execute(
+                "INSERT INTO ml_models (name) VALUES ('legacy')"
+            )
+            connection.commit()
+            connection.close()
+
+            legacy_app = create_app('default', {
+                'TESTING': True,
+                'SQLALCHEMY_DATABASE_URI': (
+                    f'sqlite:///{database.as_posix()}'
+                ),
+            })
+
+            with legacy_app.app_context():
+                row = db.session.execute(
+                    text(
+                        "SELECT framework FROM ml_models "
+                        "WHERE name = 'legacy'"
+                    )
+                ).fetchone()
+                db.session.remove()
+                db.engine.dispose()
+
+        self.assertEqual(row[0], 'scikit-learn')
 
 
 if __name__ == '__main__':

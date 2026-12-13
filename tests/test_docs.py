@@ -36,6 +36,10 @@ class DocumentationTests(unittest.TestCase):
         self.assertEqual(spec['openapi'], '3.0.3')
         self.assertNotIn('security', spec)
         self.assertNotIn('securitySchemes', spec['components'])
+        self.assertIn(
+            'framework',
+            spec['components']['schemas']['Model']['properties'],
+        )
         actual = set()
         for rule in self.app.url_map.iter_rules():
             if rule.rule.startswith('/api/'):

@@ -1,11 +1,12 @@
 # Flask ML Backend
 
-A reusable Flask backend for registering scikit-learn models and serving predictions to web apps, mobile apps, desktop software, and other services.
+A reusable Flask backend for registering machine-learning models and serving predictions to web apps, mobile apps, desktop software, and other services. It supports scikit-learn, XGBoost, PyTorch (TorchScript), TensorFlow/Keras, and ONNX files.
 
 Register multiple models and access each through its model ID. Clients send ordered numeric features over **HTTP** or a persistent **WebSocket** and receive JSON predictions. The backend is independent of any particular client language.
 
 - REST API with Swagger UI
 - WebSocket channel for `list`, `get`, and `predict`
+- Framework detection from the model file extension
 - SQLite by default, PostgreSQL optional
 - CLI for registering and listing models
 - Docker and local development setups
@@ -20,7 +21,7 @@ git clone https://github.com/kelopaksalak/ml-serve.git
 cd ml-serve
 ```
 
-Model files (`ml_models/*.pkl`) and the SQLite database (`instance/`) are gitignored, so a fresh clone starts empty. You will generate a demo model below, or add your own.
+Model files (`ml_models/*`) and the SQLite database (`instance/`) are gitignored, so a fresh clone starts empty. You will generate a demo model below, or add your own.
 
 ## 2. Requirements
 
@@ -171,8 +172,8 @@ The CLI is `cli.py` (click). Run it from the project root, or with `docker compo
 
 | Command | Purpose |
 |---|---|
-| `python cli.py create-model NAME --desc "Description"` | Register an existing `ml_models/NAME.pkl` |
-| `python cli.py list-models` | List registered models as `id. name (type)` |
+| `python cli.py create-model NAME --desc "Description"` | Register an existing model file in `ml_models/` |
+| `python cli.py list-models` | List registered models as `id. name (type, framework)` |
 
 ```powershell
 python cli.py create-model fake_model --desc "Two-input regression demo"
@@ -186,7 +187,7 @@ docker compose exec web python cli.py create-model fake_model --desc "Demo"
 docker compose exec web python cli.py list-models
 ```
 
-`create-model` only registers metadata for a file that already exists in `ml_models/`. It validates names with the same rules as the API (letters, numbers, `_`, `-`) and rejects duplicates. Only load trusted pickle-based model files: loading them can execute code.
+`create-model` only registers metadata for a file that already exists in `ml_models/`. It finds the file by name with one of the supported extensions (`.pkl`, `.joblib`, `.pt`, `.pth`, `.h5`, `.keras`, `.onnx`), detects the framework, validates names with the same rules as the API (letters, numbers, `_`, `-`), and rejects duplicates. If two supported files share a name (for example `model.pkl` and `model.joblib`), registration fails; keep exactly one.
 
 ---
 
@@ -207,7 +208,7 @@ All model endpoints are public.
 {"name": "fake_model", "description": "Demo", "model_type": "regressor"}
 ```
 
-`model_type` is optional (`classifier` or `regressor`); scikit-learn regressors are detected automatically. `features` metadata is a JSON-encoded string of feature names, or `"[]"` when the estimator has no feature names. Send prediction inputs in the training feature order.
+`model_type` is optional (`classifier` or `regressor`); scikit-learn and XGBoost types are detected automatically, while other frameworks store `unknown` unless you send a type. `framework` is detected by the server and cannot be set by the client. `features` metadata is a JSON-encoded string of feature names, or `"[]"` when the estimator has no feature names. Send prediction inputs in the training feature order.
 
 ### Predict
 
@@ -310,25 +311,56 @@ ws.close()
 
 All model files must be stored in the `ml_models/` folder at the project root. The folder is gitignored, so it may be empty or missing after a fresh clone; create it if needed.
 
-The server only reads from `ml_models/`. A `.pkl` file anywhere else (for example `test_model/fake_model.pkl`, which ships as a sample) is ignored.
+The server only reads from `ml_models/`. A model file anywhere else (for example `test_model/fake_model.pkl`, which ships as a sample) is ignored.
 
-The filename must be `<name>.pkl`, where `<name>` is exactly the name you register:
+The filename must be `<name><extension>`, where `<name>` is exactly the name you register and `<extension>` is one of the supported formats:
+
+| Extension | Framework | Export with |
+|---|---|---|
+| `.pkl`, `.joblib` | scikit-learn or XGBoost | `joblib.dump(model, path)` |
+| `.pt`, `.pth` | PyTorch | `torch.jit.script(model).save(path)` or `torch.jit.trace(...)` |
+| `.h5`, `.keras` | TensorFlow / Keras | `model.save(path)` |
+| `.onnx` | ONNX Runtime | `torch.onnx.export(...)` or another ONNX exporter |
+
+Registration reads the extension, loads the file once to validate it, and records the detected `framework` (`scikit-learn`, `xgboost`, `pytorch`, `tensorflow`, or `onnx`). Prediction then uses the same loader.
 
 | You register with | The file must be |
 |---|---|
-| `python cli.py create-model price_predictor` | `ml_models/price_predictor.pkl` |
-| `POST /api/ml_model` with `{"name": "price_predictor"}` | `ml_models/price_predictor.pkl` |
+| `python cli.py create-model price_predictor` | `ml_models/price_predictor.pkl`, `.joblib`, `.pt`, `.pth`, `.h5`, `.keras`, or `.onnx` |
+| `POST /api/ml_model` with `{"name": "price_predictor"}` | the same, with exactly one matching file |
+
+Keep exactly one supported file per name: `price_predictor.pkl` and `price_predictor.joblib` together are rejected as ambiguous.
 
 Registration does **not** copy, move, or upload the file. It records the file's absolute path in the database and loads the file from that path on every prediction. That path differs between a local run and Docker (`/app/ml_models/...` inside the container), which is why the Docker setup generates and registers the demo model inside the container.
 
+### Framework notes
+
+- **PyTorch:** the file must be a TorchScript export (`torch.jit.script` or `torch.jit.trace`). Weights-only checkpoints require the original model class and are rejected.
+- **TensorFlow/Keras:** models load with `compile=False` and `safe_mode=True`; prediction calls `model.predict(...)`.
+- **ONNX:** runs on ONNX Runtime's CPU execution provider.
+- **XGBoost:** use the scikit-learn-compatible `XGBRegressor`/`XGBClassifier` and save with `joblib`; the framework is detected from the class, not the extension.
+
 ### Steps
 
-1. Train a scikit-learn estimator or pipeline outside this backend and export it with `joblib.dump()`.
-2. Place the trusted `.pkl` file in `ml_models/`, for example `ml_models/price_predictor.pkl`.
+1. Train and export the model in the format for your framework (see the table).
+2. Place the trusted file in `ml_models/`, for example `ml_models/price_predictor.pkl` or `ml_models/classifier.onnx`.
 3. Register it with `python cli.py create-model price_predictor` or `POST /api/ml_model`.
 4. Find its ID with `GET /api/ml_model`, then send requests to its prediction endpoint (HTTP or WebSocket).
 
-Models must accept a two-dimensional numeric input and provide a `predict()` method. Each request supplies one sample. Match the feature count, ordering, and preprocessing used during training. If preprocessing is needed, export a compatible pipeline along with the estimator. Keep the serving library versions compatible with those used to train the model.
+Each request supplies one sample. scikit-learn and XGBoost models receive one feature list; TensorFlow, ONNX, and TorchScript models receive a float32 array/tensor of shape `(1, feature_count)`. Match the feature count, ordering, and preprocessing used during training — export a pipeline that includes preprocessing when needed, and keep the serving library versions compatible with the training environment.
+
+### Optional dependencies
+
+`scikit-learn` and `joblib` are installed by default. Install the package for any other framework you serve:
+
+```bash
+pip install xgboost
+pip install torch
+pip install tensorflow
+pip install onnxruntime
+```
+
+Registering a model whose framework package is missing fails with a message naming the missing dependency.
 
 ---
 
@@ -343,6 +375,8 @@ ml-serve/
 │   ├── websocket.py             # flask-sock setup
 │   ├── controllers/             # HTTP and WebSocket handlers
 │   ├── services/                # Model registration and prediction logic
+│   ├── utils/
+│   │   └── model_loader.py      # Framework detection, loading, and inference
 │   ├── dto/                     # Marshmallow request/response schemas
 │   ├── models/                  # SQLAlchemy models
 │   └── database.py              # SQLAlchemy extension
@@ -419,7 +453,10 @@ The suite uses an in-memory or temporary database and a temporary trained model.
 |---|---|
 | `python` opens the Microsoft Store or is not found (Windows) | Install Python 3.11+ and disable the App Execution Alias for `python.exe`, or use the `py` launcher. |
 | `Activate.ps1 cannot be loaded` | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` then activate again. |
-| `Model file not found in ml_models/` | Run `python test_model/generate_fake_model.py` or place your `.pkl` there; register using the file's base name. |
+| `Model file not found in ml_models/` | Run `python test_model/generate_fake_model.py` or place your model file there; register using the file's base name without the extension. |
+| `Multiple model files found` | Two supported files share the registered name. Delete all but one, then register again. |
+| `Could not load model file` for a `.pt`, `.h5`, `.keras`, or `.onnx` file | Install the matching optional package (`torch`, `tensorflow`, `onnxruntime`) and restart the server. |
+| `no such column: ml_models.framework` | Start the app once; it adds the column to databases created before framework support. If it still fails, delete `instance/ml_backend.db` and re-register your models. |
 | `/api/ml_model` returns an empty list | No model is registered yet. Generate the demo and run `create-model`, or `POST /api/ml_model`. |
 | Port 5000 already in use | Stop the conflicting process, or change the published port in `docker-compose.yml` / the port in `run.py`. |
 | Swagger page is blank | Use the trailing slash `http://localhost:5000/swagger/` and check `http://localhost:5000/openapi.json`. |
@@ -430,10 +467,10 @@ The suite uses an in-memory or temporary database and a temporary trained model.
 
 ## Security
 
-Only load trusted model files. The project uses joblib/pickle-based formats, which can execute arbitrary code when loaded. Do not accept model files from untrusted sources.
+Only load trusted model files. `.pkl` and `.joblib` use joblib/pickle, which can execute arbitrary code when loaded; Keras `safe_mode` reduces but does not remove that risk. Do not accept model files from untrusted sources.
 
 ---
 
 ## Current scope
 
-The backend provides model registration, metadata lookup, and single-sample inference over HTTP and WebSocket. Model training and application-specific interpretation of predictions belong to the integrating project. File uploads, update/delete endpoints, batch prediction, confidence scores, model versioning, and multi-framework support are not currently implemented.
+The backend provides model registration, metadata lookup, and single-sample inference over HTTP and WebSocket for scikit-learn, XGBoost, PyTorch (TorchScript), TensorFlow/Keras, and ONNX models. Model training and application-specific interpretation of predictions belong to the integrating project. File uploads, update/delete endpoints, batch prediction, confidence scores, and model versioning are not currently implemented.

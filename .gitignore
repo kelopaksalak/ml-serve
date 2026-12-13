@@ -18,9 +18,12 @@ instance/
 
 # ML model files (large, should not be in git)
 ml_models/*.pkl
+ml_models/*.joblib
 ml_models/*.pt
+ml_models/*.pth
 ml_models/*.onnx
 ml_models/*.h5
+ml_models/*.keras
 
 # IDE
 .vscode/

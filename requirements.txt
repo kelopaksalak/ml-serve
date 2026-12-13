@@ -7,3 +7,9 @@ click
 scikit-learn
 flask-swagger-ui==5.33.1
 flask-sock
+joblib
+# Optional model frameworks — uncomment those you need:
+# torch
+# tensorflow
+# onnxruntime
+# xgboost

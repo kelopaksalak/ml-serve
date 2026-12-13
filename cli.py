@@ -33,7 +33,7 @@ def list_models():
             click.echo('No models found')
             return
         for m in models:
-            click.echo(f'{m.id}. {m.name} ({m.model_type})')
+            click.echo(f'{m.id}. {m.name} ({m.model_type}, {m.framework})')
 
 if __name__ == '__main__':
     cli()
